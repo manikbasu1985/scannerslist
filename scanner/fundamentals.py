@@ -1,16 +1,14 @@
 """
 Fundamental Enrichment & "Why It's Performing Well" Engine.
-
-Upstox API provides real-time quotes and historical OHLCV candles, but does not
-provide fundamental financial ratios or market capitalization. This module enriches
-shortlisted NSE stocks via Yahoo Finance (.NS suffix) and synthesizes a plain-English
-fundamental performance thesis and Fundamental Strength Score (0-100).
+Includes a second-layer pure-equity guard (drops ETFs, Mutual Funds, Bonds, REITs, InvITs).
 """
 
 from __future__ import annotations
 
 from typing import Dict, List, Optional
 import yfinance as yf
+
+from scanner.upstox_client import is_pure_equity
 
 
 def _safe_float(val, scale: float = 1.0) -> Optional[float]:
@@ -26,10 +24,7 @@ def _safe_float(val, scale: float = 1.0) -> Optional[float]:
 
 
 def analyze_fundamental_drivers(metrics: Dict) -> Dict:
-    """
-    Score fundamental quality (0-100) and generate concise, factual reasons
-    explaining why the stock is performing well.
-    """
+    """Score fundamental quality (0-100) and generate concise performance reasons."""
     score = 0
     reasons: List[str] = []
 
@@ -42,7 +37,6 @@ def analyze_fundamental_drivers(metrics: Dict) -> Dict:
     fwd_pe = metrics.get("forward_pe")
     inst_hold = metrics.get("inst_holding_pct")
 
-    # 1. Revenue Growth (max 20 pts)
     if rev_g is not None:
         if rev_g >= 20:
             score += 20
@@ -53,7 +47,6 @@ def analyze_fundamental_drivers(metrics: Dict) -> Dict:
         elif rev_g > 0:
             score += 7
 
-    # 2. Earnings / Profit Growth (max 25 pts)
     if earn_g is not None:
         if earn_g >= 25:
             score += 25
@@ -64,7 +57,6 @@ def analyze_fundamental_drivers(metrics: Dict) -> Dict:
         elif earn_g > 0:
             score += 8
 
-    # 3. Return on Equity (max 20 pts)
     if roe is not None:
         if roe >= 20:
             score += 20
@@ -75,7 +67,6 @@ def analyze_fundamental_drivers(metrics: Dict) -> Dict:
         elif roe >= 10:
             score += 8
 
-    # 4. Operating Margin (max 15 pts)
     if op_margin is not None:
         if op_margin >= 20:
             score += 15
@@ -86,9 +77,7 @@ def analyze_fundamental_drivers(metrics: Dict) -> Dict:
         elif op_margin > 0:
             score += 5
 
-    # 5. Balance Sheet Safety - Debt/Equity (max 10 pts)
     if de_ratio is not None:
-        # yfinance often returns D/E as percentage (e.g. 45 means 0.45x)
         de_x = de_ratio / 100.0 if de_ratio > 10 else de_ratio
         if de_x <= 0.3:
             score += 10
@@ -97,7 +86,6 @@ def analyze_fundamental_drivers(metrics: Dict) -> Dict:
             score += 6
             reasons.append(f"Manageable leverage (D/E {de_x:.2f}x)")
 
-    # 6. Valuation & Institutional Backing (max 10 pts)
     if pe is not None and fwd_pe is not None and 0 < fwd_pe < pe:
         score += 5
         reasons.append(f"Forward P/E ({fwd_pe:.1f}) improving vs TTM ({pe:.1f})")
@@ -106,7 +94,7 @@ def analyze_fundamental_drivers(metrics: Dict) -> Dict:
         reasons.append(f"Institutional backing ({inst_hold:.1f}% held)")
 
     if not reasons:
-        reasons.append("Technical momentum near ATH (limited fundamental data reported)")
+        reasons.append("Technical momentum setup (limited fundamental data reported)")
 
     if score >= 75:
         grade = "A (High Conviction)"
@@ -124,13 +112,24 @@ def analyze_fundamental_drivers(metrics: Dict) -> Dict:
     }
 
 
-def fetch_fundamentals_yf(symbol: str) -> Dict:
-    """Fetch Market Cap and key fundamental metrics for an NSE ticker via yfinance."""
-    ticker_str = f"{symbol.strip().upper()}.NS"
+def fetch_fundamentals_yf(symbol: str) -> Optional[Dict]:
+    """
+    Fetch Market Cap and key fundamental metrics for an NSE ticker via yfinance.
+    Returns None if the instrument is detected as an ETF, Mutual Fund, Bond, REIT, or InvIT.
+    """
+    clean_sym = symbol.strip().upper()
+    ticker_str = f"{clean_sym}.NS"
     try:
         info = yf.Ticker(ticker_str).info or {}
     except Exception:
         info = {}
+
+    quote_type = info.get("quoteType", "")
+    long_name = info.get("longName") or info.get("shortName") or ""
+
+    # Second-layer non-equity guard (catches ETFs/MFs/Bonds even in Demo Mode or Custom Watchlists)
+    if not is_pure_equity(clean_sym, name=long_name, quote_type=quote_type):
+        return None
 
     mkt_cap_inr = _safe_float(info.get("marketCap"), scale=1.0)
     mkt_cap_m = round(mkt_cap_inr / 1e6, 2) if mkt_cap_inr else None
@@ -143,8 +142,8 @@ def fetch_fundamentals_yf(symbol: str) -> Dict:
         "sector": info.get("sector") or "N/A",
         "industry": info.get("industry") or "N/A",
         "market_cap_inr": mkt_cap_inr,
-        "market_cap_m": mkt_cap_m,      # Million INR (matches TradingView '50 M INR')
-        "market_cap_cr": mkt_cap_cr,    # Crore INR (Indian convention)
+        "market_cap_m": mkt_cap_m,
+        "market_cap_cr": mkt_cap_cr,
         "pe_ratio": _safe_float(info.get("trailingPE")),
         "forward_pe": _safe_float(info.get("forwardPE")),
         "pb_ratio": _safe_float(info.get("priceToBook")),

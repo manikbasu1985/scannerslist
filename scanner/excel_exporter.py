@@ -1,10 +1,6 @@
 """
 Styled Excel (.xlsx) Workbook Exporter using openpyxl.
-
-Generates a multi-tab professional report:
-  1. Scan_Results         - Clean tabular scanner output with conditional formatting
-  2. Fundamental_Insights - Deep-dive "Why It's Performing Well" thesis per stock
-  3. Filter_Settings      - Snapshot of exact filter thresholds & timestamp used
+Supports both 'Momentum Scan' and 'RSI Momentum Scanner' schemas.
 """
 
 from __future__ import annotations
@@ -21,7 +17,6 @@ from openpyxl.utils import get_column_letter
 
 
 HEADER_FILL = PatternFill(start_color="0F4C5C", end_color="0F4C5C", fill_type="solid")
-SUBHEADER_FILL = PatternFill(start_color="E6F4F1", end_color="E6F4F1", fill_type="solid")
 ZEBRA_FILL = PatternFill(start_color="F7FAFC", end_color="F7FAFC", fill_type="solid")
 HEADER_FONT = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
 TITLE_FONT = Font(name="Calibri", size=14, bold=True, color="0F4C5C")
@@ -47,7 +42,7 @@ def _auto_fit_columns(ws, max_width: int = 42):
         ws.column_dimensions[col_letter].width = min(max(max_len + 3, 12), max_width)
 
 
-def build_excel_report(df: pd.DataFrame, filter_meta: Dict) -> bytes:
+def build_excel_report(df: pd.DataFrame, filter_meta: Dict, scanner_type: str = "Momentum Scan") -> bytes:
     """Return formatted .xlsx workbook bytes ready for st.download_button."""
     wb = Workbook()
 
@@ -56,7 +51,7 @@ def build_excel_report(df: pd.DataFrame, filter_meta: Dict) -> bytes:
     ws1.title = "Scan_Results"
     ws1.views.sheetView[0].showGridLines = True
 
-    ws1["A1"] = "NSE ATH Momentum & Fundamental Scanner Report"
+    ws1["A1"] = f"NSE {scanner_type} — Pure Equity Technical & Fundamental Report"
     ws1["A1"].font = TITLE_FONT
     ws1["A2"] = (
         f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M IST')} | "
@@ -64,25 +59,47 @@ def build_excel_report(df: pd.DataFrame, filter_meta: Dict) -> bytes:
     )
     ws1["A2"].font = Font(name="Calibri", size=10, italic=True, color="4B5563")
 
-    cols_tab1 = [
-        ("Symbol", "Symbol", "@"),
-        ("Sector", "sector", "@"),
-        ("Price (INR)", "price", "#,##0.00"),
-        ("SMA", "sma", "#,##0.00"),
-        ("% Above SMA", "pct_above_sma", "0.00"),
-        ("All-Time High", "ath", "#,##0.00"),
-        ("ATH Above Price (%)", "ath_above_price_pct", "0.00"),
-        ("Price×Vol 1M (M INR)", "price_vol_1m_m", "#,##0.00"),
-        ("Mkt Cap (M INR)", "market_cap_m", "#,##0.0"),
-        ("Mkt Cap (₹ Cr)", "market_cap_cr", "#,##0.0"),
-        ("1M Return (%)", "ret_1m_pct", "0.00"),
-        ("P/E", "pe_ratio", "0.00"),
-        ("ROE (%)", "roe_pct", "0.00"),
-        ("Rev Growth (%)", "revenue_growth_pct", "0.00"),
-        ("EPS Growth (%)", "earnings_growth_pct", "0.00"),
-        ("Fund. Score", "fundamental_score", "0"),
-        ("Grade", "fundamental_grade", "@"),
-    ]
+    if scanner_type == "RSI Momentum Scanner":
+        cols_tab1 = [
+            ("Symbol", "Symbol", "@"),
+            ("Sector", "sector", "@"),
+            ("Mkt Cap (₹ Cr)", "market_cap_cr", "#,##0.0"),
+            ("Price (INR)", "price", "#,##0.00"),
+            ("Monthly RSI(14)", "monthly_rsi", "0.00"),
+            ("Weekly RSI(14)", "weekly_rsi", "0.00"),
+            ("Daily RSI(14)", "daily_rsi", "0.00"),
+            ("Prev Day RSI(14)", "prev_day_rsi", "0.00"),
+            ("Vol×Price (M INR)", "vol_price_m", "#,##0.00"),
+            ("1M Return (%)", "ret_1m_pct", "0.00"),
+            ("P/E", "pe_ratio", "0.00"),
+            ("ROE (%)", "roe_pct", "0.00"),
+            ("Rev Growth (%)", "revenue_growth_pct", "0.00"),
+            ("EPS Growth (%)", "earnings_growth_pct", "0.00"),
+            ("Fund. Score", "fundamental_score", "0"),
+            ("Grade", "fundamental_grade", "@"),
+        ]
+        score_col_idx = 15
+    else:
+        cols_tab1 = [
+            ("Symbol", "Symbol", "@"),
+            ("Sector", "sector", "@"),
+            ("Price (INR)", "price", "#,##0.00"),
+            ("SMA", "sma", "#,##0.00"),
+            ("% Above SMA", "pct_above_sma", "0.00"),
+            ("All-Time High", "ath", "#,##0.00"),
+            ("ATH Above Price (%)", "ath_above_price_pct", "0.00"),
+            ("Price×Vol 1M (M INR)", "price_vol_1m_m", "#,##0.00"),
+            ("Mkt Cap (M INR)", "market_cap_m", "#,##0.0"),
+            ("Mkt Cap (₹ Cr)", "market_cap_cr", "#,##0.0"),
+            ("1M Return (%)", "ret_1m_pct", "0.00"),
+            ("P/E", "pe_ratio", "0.00"),
+            ("ROE (%)", "roe_pct", "0.00"),
+            ("Rev Growth (%)", "revenue_growth_pct", "0.00"),
+            ("EPS Growth (%)", "earnings_growth_pct", "0.00"),
+            ("Fund. Score", "fundamental_score", "0"),
+            ("Grade", "fundamental_grade", "@"),
+        ]
+        score_col_idx = 16
 
     header_row = 4
     for c_idx, (label, _, _) in enumerate(cols_tab1, start=1):
@@ -110,7 +127,7 @@ def build_excel_report(df: pd.DataFrame, filter_meta: Dict) -> bytes:
                 cell.alignment = Alignment(horizontal="left", vertical="center")
 
     if len(df) > 0:
-        score_col = get_column_letter(16)
+        score_col = get_column_letter(score_col_idx)
         ws1.conditional_formatting.add(
             f"{score_col}{header_row + 1}:{score_col}{header_row + len(df)}",
             ColorScaleRule(
@@ -134,6 +151,7 @@ def build_excel_report(df: pd.DataFrame, filter_meta: Dict) -> bytes:
         ("Company", "Company"),
         ("Sector", "sector"),
         ("Industry", "industry"),
+        ("Mkt Cap (₹ Cr)", "market_cap_cr"),
         ("Fund. Score", "fundamental_score"),
         ("Grade", "fundamental_grade"),
         ("Operating Margin (%)", "operating_margin_pct"),
@@ -171,7 +189,7 @@ def build_excel_report(df: pd.DataFrame, filter_meta: Dict) -> bytes:
 
     # ---- Tab 3: Filter_Settings ----
     ws3 = wb.create_sheet(title="Filter_Settings")
-    ws3["A1"] = "Scanner Configuration Snapshot"
+    ws3["A1"] = f"{scanner_type} — Configuration Snapshot"
     ws3["A1"].font = TITLE_FONT
 
     ws3.cell(row=3, column=1, value="Parameter").font = HEADER_FONT

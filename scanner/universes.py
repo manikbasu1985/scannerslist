@@ -1,6 +1,5 @@
 """
-Preset NSE stock universes to keep scans fast and well within Upstox API rate limits
-(Upstox V3 Historical Candles: 50 req/sec, 500 req/min, 2,000 req/30 min).
+Preset pure-equity NSE stock universes (no ETFs, bonds, REITs, or mutual funds).
 """
 
 NIFTY_50 = [
@@ -43,11 +42,11 @@ MIDCAP_MOMENTUM_WATCHLIST = [
 ]
 
 UNIVERSES = {
+    "Midcap Momentum Watchlist (50 Stocks — Ideal for RSI Scanner)": MIDCAP_MOMENTUM_WATCHLIST,
     "NIFTY 50 (Fast ~15s)": NIFTY_50,
     "NIFTY 100 (NIFTY 50 + Next 50 ~30s)": sorted(list(set(NIFTY_50 + NIFTY_NEXT_50))),
     "NIFTY 100 + High-Momentum Midcaps (150 Stocks ~45s)": sorted(
         list(set(NIFTY_50 + NIFTY_NEXT_50 + MIDCAP_MOMENTUM_WATCHLIST))
     ),
-    "Midcap Momentum Watchlist (50 Stocks ~15s)": MIDCAP_MOMENTUM_WATCHLIST,
-    "Full NSE Equity Master (Upstox BOD JSON - Batch Limited)": None,
+    "Full NSE Equity Master (Pure Stocks Only - Batch Limited)": None,
 }
