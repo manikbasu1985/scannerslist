@@ -1,6 +1,6 @@
 """
 Fundamental Enrichment & "Why It's Performing Well" Engine.
-Includes a second-layer pure-equity guard (drops ETFs, Mutual Funds, Bonds, REITs, InvITs).
+Shared across all 3 scanners with a second-layer pure-equity guard.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ def _safe_float(val, scale: float = 1.0) -> Optional[float]:
         return None
     try:
         f = float(val) * scale
-        if f != f:  # NaN check
+        if f != f:
             return None
         return round(f, 2)
     except (TypeError, ValueError):
@@ -24,7 +24,6 @@ def _safe_float(val, scale: float = 1.0) -> Optional[float]:
 
 
 def analyze_fundamental_drivers(metrics: Dict) -> Dict:
-    """Score fundamental quality (0-100) and generate concise performance reasons."""
     score = 0
     reasons: List[str] = []
 
@@ -113,10 +112,6 @@ def analyze_fundamental_drivers(metrics: Dict) -> Dict:
 
 
 def fetch_fundamentals_yf(symbol: str) -> Optional[Dict]:
-    """
-    Fetch Market Cap and key fundamental metrics for an NSE ticker via yfinance.
-    Returns None if the instrument is detected as an ETF, Mutual Fund, Bond, REIT, or InvIT.
-    """
     clean_sym = symbol.strip().upper()
     ticker_str = f"{clean_sym}.NS"
     try:
@@ -126,8 +121,6 @@ def fetch_fundamentals_yf(symbol: str) -> Optional[Dict]:
 
     quote_type = info.get("quoteType", "")
     long_name = info.get("longName") or info.get("shortName") or ""
-
-    # Second-layer non-equity guard (catches ETFs/MFs/Bonds even in Demo Mode or Custom Watchlists)
     if not is_pure_equity(clean_sym, name=long_name, quote_type=quote_type):
         return None
 
@@ -155,7 +148,5 @@ def fetch_fundamentals_yf(symbol: str) -> Optional[Dict]:
         "dividend_yield_pct": _safe_float(info.get("dividendYield"), scale=100.0),
         "inst_holding_pct": _safe_float(info.get("heldPercentInstitutions"), scale=100.0),
     }
-
-    analysis = analyze_fundamental_drivers(metrics)
-    metrics.update(analysis)
+    metrics.update(analyze_fundamental_drivers(metrics))
     return metrics

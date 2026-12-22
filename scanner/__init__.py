@@ -1,1 +1,1 @@
-"""NSE Dual Momentum & RSI Scanner package (Upstox API v3 + Fundamentals)."""
+"""NSE Triple Momentum, RSI & Pivot Scanner Suite (Upstox API v3 + Fundamentals)."""

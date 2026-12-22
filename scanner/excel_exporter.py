@@ -1,6 +1,9 @@
 """
 Styled Excel (.xlsx) Workbook Exporter using openpyxl.
-Supports both 'Momentum Scan' and 'RSI Momentum Scanner' schemas.
+Supports:
+  1. Momentum Scan
+  2. RSI Momentum Scanner
+  3. Bullish Momentum Pivot Scanner
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ THIN_BORDER = Border(
 )
 
 
-def _auto_fit_columns(ws, max_width: int = 42):
+def _auto_fit_columns(ws, max_width: int = 44):
     for col in ws.columns:
         col_letter = get_column_letter(col[0].column)
         max_len = 0
@@ -43,7 +46,6 @@ def _auto_fit_columns(ws, max_width: int = 42):
 
 
 def build_excel_report(df: pd.DataFrame, filter_meta: Dict, scanner_type: str = "Momentum Scan") -> bytes:
-    """Return formatted .xlsx workbook bytes ready for st.download_button."""
     wb = Workbook()
 
     # ---- Tab 1: Scan_Results ----
@@ -79,6 +81,26 @@ def build_excel_report(df: pd.DataFrame, filter_meta: Dict, scanner_type: str = 
             ("Grade", "fundamental_grade", "@"),
         ]
         score_col_idx = 15
+    elif scanner_type == "Bullish Momentum Pivot Scanner":
+        cols_tab1 = [
+            ("Symbol", "Symbol", "@"),
+            ("Sector", "sector", "@"),
+            ("Price (INR)", "price", "#,##0.00"),
+            ("Setup Stage", "setup_stage", "@"),
+            ("Crossover / Retest Signal", "crossover_signal", "@"),
+            ("Prev M-Pivot", "prev_monthly_pivot", "#,##0.00"),
+            ("Curr M-Pivot", "monthly_pivot", "#,##0.00"),
+            ("Monthly R1", "monthly_r1", "#,##0.00"),
+            ("Weekly Pivot", "weekly_pivot", "#,##0.00"),
+            ("Weekly R1", "weekly_r1", "#,##0.00"),
+            ("Weekly R2", "weekly_r2", "#,##0.00"),
+            ("Mkt Cap (₹ Cr)", "market_cap_cr", "#,##0.0"),
+            ("ROE (%)", "roe_pct", "0.00"),
+            ("Fund. Score", "fundamental_score", "0"),
+            ("Grade", "fundamental_grade", "@"),
+            ("Entry Suggestion", "entry_suggestion", "@"),
+        ]
+        score_col_idx = 14
     else:
         cols_tab1 = [
             ("Symbol", "Symbol", "@"),
@@ -124,7 +146,7 @@ def build_excel_report(df: pd.DataFrame, filter_meta: Dict, scanner_type: str = 
                 cell.number_format = num_fmt
                 cell.alignment = Alignment(horizontal="right", vertical="center")
             else:
-                cell.alignment = Alignment(horizontal="left", vertical="center")
+                cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=(key == "entry_suggestion"))
 
     if len(df) > 0:
         score_col = get_column_letter(score_col_idx)
@@ -178,11 +200,7 @@ def build_excel_report(df: pd.DataFrame, filter_meta: Dict, scanner_type: str = 
             cell.border = THIN_BORDER
             if r_idx % 2 == 1:
                 cell.fill = ZEBRA_FILL
-            cell.alignment = Alignment(
-                horizontal="left",
-                vertical="center",
-                wrap_text=(c_idx == len(cols_tab2)),
-            )
+            cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=(c_idx == len(cols_tab2)))
 
     ws2.freeze_panes = "B4"
     _auto_fit_columns(ws2, max_width=65)
@@ -205,7 +223,7 @@ def build_excel_report(df: pd.DataFrame, filter_meta: Dict, scanner_type: str = 
         c1.border = THIN_BORDER
         c2.border = THIN_BORDER
 
-    _auto_fit_columns(ws3, max_width=50)
+    _auto_fit_columns(ws3, max_width=55)
 
     buf = io.BytesIO()
     wb.save(buf)

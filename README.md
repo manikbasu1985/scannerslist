@@ -1,12 +1,11 @@
-# NSE Dual Momentum Scanner Suite v2 (Light Theme • Pure Equities • Upstox API v3)
+# NSE Triple Scanner Suite v3 (Momentum • RSI • Bullish Pivot)
 
 Deployable directly to **Streamlit Community Cloud (`share.streamlit.io`)** via GitHub.
 
-### What's New in v2
-- **Light Theme** (`base = "light"`, crisp white background & `plotly_white` charts).
-- **RSI Momentum Scanner Market Cap Sort**: Toggle between **Ascending** and **Descending** Market Cap order instantly (applied to both the UI table and `.xlsx` export).
-- **Pure-Equity Filter**: Automatically excludes ETFs, Mutual Funds, Bonds/NCDs, Sovereign Gold Bonds (SGBs), G-Secs, REITs, and InvITs across both Upstox V3 and Demo Mode.
-- **Cleaner UX**: Collapsible API credentials expander and clear 0-match scan feedback.
+### Included Scanners (All Pure Equities — No ETFs/Bonds/MFs)
+1. **Momentum Scan** — ATH proximity + SMA 50 + Liquidity + Fundamentals.
+2. **RSI Momentum Scanner** — Multi-TF Wilder's RSI(14) + Market Cap Band & Ascending/Descending Sort + Fundamentals.
+3. **Bullish Momentum Pivot Scanner** — Rising Monthly Pivot + Price > Monthly & Weekly Pivots + Monthly R1 / Weekly R1 / Weekly R2 Crossover & Retest Bounce Detection + Entry Suggestions + Fundamentals.
 
 ## Run Locally (Windows PowerShell)
 ```powershell

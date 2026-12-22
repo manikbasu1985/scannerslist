@@ -1,12 +1,10 @@
 """
 Upstox API v3 Client for Pure-Equity NSE Scanning.
 
-Automatically strips out ETFs, Mutual Funds, Bonds/NCDs, Sovereign Gold Bonds (SGB),
-Government Securities (G-Sec/T-Bills), REITs, and InvITs using:
-  1. Indian ISIN rules:
-       - Must start with 'INE' (excludes 'INF' Mutual Funds/ETFs & 'IN00' G-Secs/SGBs)
-       - Excludes debt/debenture/preference/CP ISIN security-type codes (04, 07, 08, 14)
-  2. Symbol & Name regex filters for ETFs, BEES, Bonds, Funds, Trusts, REITs, InvITs.
+Supports 3 Scanners:
+  1. Momentum Scan                  (ATH Proximity + SMA 50 + PV 1M)
+  2. RSI Momentum Scanner           (Multi-TF Wilder's RSI 14)
+  3. Bullish Momentum Pivot Scanner (Monthly & Weekly Floor Pivots: P, R1, R2 + Crossover & Retest)
 """
 
 from __future__ import annotations
@@ -29,7 +27,6 @@ NSE_INSTRUMENTS_URL = (
 )
 UPSTOX_V3_BASE = "https://api.upstox.com/v3"
 
-# Strict regex patterns to exclude non-equity instruments
 _NON_EQUITY_NAME_RE = re.compile(
     r"\b("
     r"ETF|EXCHANGE\s+TRADED|MUTUAL\s+FUND|INDEX\s+FUND|LIQUID\s+FUND|"
@@ -47,8 +44,6 @@ _NON_EQUITY_SYMBOL_RE = re.compile(
     re.IGNORECASE,
 )
 
-# In Indian INE ISINs (e.g., INE002A01018), chars [8:10] denote security type:
-# 01 = Equity Shares; 04 = Preference; 07/08 = Secured/Unsecured Debentures/Bonds; 14 = CP
 _NON_EQUITY_ISIN_TYPES = {"04", "07", "08", "14"}
 
 
@@ -61,25 +56,17 @@ def is_pure_equity(symbol: str, name: str = "", isin: str = "", quote_type: str 
 
     if not sym:
         return False
-
-    # yfinance quoteType check (when available)
     if qtype and qtype != "EQUITY":
         return False
-
-    # Indian ISIN validation (when available)
     if code:
         if not code.startswith("INE"):
-            # Rejects INF* (ETFs / Mutual Funds) and IN00* (Govt Bonds / SGBs / T-Bills)
             return False
         if len(code) >= 10 and code[8:10] in _NON_EQUITY_ISIN_TYPES:
             return False
-
-    # Symbol & Name keyword checks
     if _NON_EQUITY_SYMBOL_RE.search(sym):
         return False
     if nm and _NON_EQUITY_NAME_RE.search(nm):
         return False
-
     return True
 
 
@@ -102,6 +89,156 @@ def compute_wilder_rsi(close_series: pd.Series, period: int = 14) -> pd.Series:
     return rsi
 
 
+def compute_floor_pivots(high: float, low: float, close: float) -> Dict[str, float]:
+    """
+    Standard Floor Pivot Points:
+      P  = (H + L + C) / 3
+      R1 = (2 * P) - L
+      R2 = P + (H - L)
+      S1 = (2 * P) - H
+      S2 = P - (H - L)
+    """
+    p = (high + low + close) / 3.0
+    r1 = (2.0 * p) - low
+    r2 = p + (high - low)
+    s1 = (2.0 * p) - high
+    s2 = p - (high - low)
+    return {
+        "P": round(p, 2),
+        "R1": round(r1, 2),
+        "R2": round(r2, 2),
+        "S1": round(s1, 2),
+        "S2": round(s2, 2),
+    }
+
+
+def _drop_incomplete_period(df: pd.DataFrame, period_type: str, ref_date: Optional[date] = None) -> pd.DataFrame:
+    """
+    Drop the latest candle if it belongs to the currently ongoing month or ISO week,
+    ensuring Pivot Points are always calculated from completed prior periods.
+    """
+    if df.empty or len(df) < 2:
+        return df
+    today = ref_date or date.today()
+    last_ts = pd.Timestamp(df["timestamp"].iloc[-1])
+    last_d = last_ts.date()
+
+    if period_type == "month":
+        if last_d.year == today.year and last_d.month == today.month:
+            return df.iloc[:-1].reset_index(drop=True)
+    elif period_type == "week":
+        if last_d.isocalendar()[:2] == today.isocalendar()[:2]:
+            return df.iloc[:-1].reset_index(drop=True)
+    return df
+
+
+def analyze_pivot_signals(
+    daily_df: pd.DataFrame,
+    weekly_df: pd.DataFrame,
+    monthly_df: pd.DataFrame,
+    live_ltp: Optional[float] = None,
+    retest_tolerance_pct: float = 1.5,
+) -> Optional[Dict]:
+    """
+    Compute Monthly & Weekly Floor Pivots, detect crossovers above Monthly R1 / Weekly R1 / Weekly R2,
+    and generate concrete Entry / Retest suggestions.
+    """
+    if daily_df.empty or len(daily_df) < 5:
+        return None
+
+    completed_m = _drop_incomplete_period(monthly_df, "month")
+    completed_w = _drop_incomplete_period(weekly_df, "week")
+
+    if len(completed_m) < 2 or len(completed_w) < 1:
+        return None
+
+    # Current Monthly Pivot uses last completed month; Previous Monthly Pivot uses month before that
+    curr_m_src = completed_m.iloc[-1]
+    prev_m_src = completed_m.iloc[-2]
+    curr_w_src = completed_w.iloc[-1]
+
+    m_piv = compute_floor_pivots(float(curr_m_src["high"]), float(curr_m_src["low"]), float(curr_m_src["close"]))
+    prev_m_piv = compute_floor_pivots(float(prev_m_src["high"]), float(prev_m_src["low"]), float(prev_m_src["close"]))
+    w_piv = compute_floor_pivots(float(curr_w_src["high"]), float(curr_w_src["low"]), float(curr_w_src["close"]))
+
+    last_d = daily_df.iloc[-1]
+    prev_d = daily_df.iloc[-2]
+    price = live_ltp if (live_ltp and live_ltp > 0) else float(last_d["close"])
+    prev_close = float(prev_d["close"])
+    today_low = float(last_d["low"])
+
+    # Crossover checks: Price > Level AND Previous Close <= Level
+    cross_m_r1 = (price > m_piv["R1"]) and (prev_close <= m_piv["R1"])
+    cross_w_r1 = (price > w_piv["R1"]) and (prev_close <= w_piv["R1"])
+    cross_w_r2 = (price > w_piv["R2"]) and (prev_close <= w_piv["R2"])
+
+    triggered_levels: List[str] = []
+    if cross_m_r1:
+        triggered_levels.append(f"Monthly R1 (₹{m_piv['R1']:,.2f})")
+    if cross_w_r1:
+        triggered_levels.append(f"Weekly R1 (₹{w_piv['R1']:,.2f})")
+    if cross_w_r2:
+        triggered_levels.append(f"Weekly R2 (₹{w_piv['R2']:,.2f})")
+
+    # Check if stock already broke above R1/R2 in last 5 days and is now retesting & bouncing
+    retest_levels: List[str] = []
+    recent_5 = daily_df.tail(5)
+    for label, lvl in [("Monthly R1", m_piv["R1"]), ("Weekly R1", w_piv["R1"]), ("Weekly R2", w_piv["R2"])]:
+        # Broke above in prior 4 days, dipped within tolerance of level today, and closed/trading above it
+        prior_above = (recent_5["close"].iloc[:-1] > lvl).any()
+        touched_zone = today_low <= lvl * (1.0 + retest_tolerance_pct / 100.0)
+        bounced_up = price > lvl and price > float(last_d["open"])
+        if prior_above and touched_zone and bounced_up:
+            retest_levels.append(f"{label} (₹{lvl:,.2f})")
+
+    # Build Entry Suggestion
+    if retest_levels:
+        setup_stage = "Retest Bounce Active"
+        entry_suggestion = (
+            f"Retest & bounce active at {', '.join(retest_levels)}. "
+            f"Watch continuation above ₹{float(last_d['high']):,.2f}; invalidation below pivot zone."
+        )
+    elif triggered_levels:
+        setup_stage = "Fresh Breakout Crossover"
+        entry_suggestion = (
+            f"Crossed {', '.join(triggered_levels)}. "
+            f"Wait for pullback/retest toward breakout level and bullish move up for optimal R:R entry."
+        )
+    else:
+        setup_stage = "Above Pivots (Monitoring)"
+        entry_suggestion = (
+            f"Trading above M-Pivot (₹{m_piv['P']:,.2f}) & W-Pivot (₹{w_piv['P']:,.2f}). "
+            f"Watch breakout above M-R1 (₹{m_piv['R1']:,.2f}) or W-R1 (₹{w_piv['R1']:,.2f})."
+        )
+
+    if len(daily_df) >= 22:
+        p_1m = float(daily_df.iloc[-22]["close"])
+        ret_1m_pct = ((price - p_1m) / p_1m) * 100.0 if p_1m > 0 else 0.0
+    else:
+        ret_1m_pct = 0.0
+
+    return {
+        "price": round(price, 2),
+        "prev_close": round(prev_close, 2),
+        "monthly_pivot": m_piv["P"],
+        "prev_monthly_pivot": prev_m_piv["P"],
+        "monthly_r1": m_piv["R1"],
+        "monthly_r2": m_piv["R2"],
+        "weekly_pivot": w_piv["P"],
+        "weekly_r1": w_piv["R1"],
+        "weekly_r2": w_piv["R2"],
+        "cross_m_r1": cross_m_r1,
+        "cross_w_r1": cross_w_r1,
+        "cross_w_r2": cross_w_r2,
+        "any_r_crossover": (cross_m_r1 or cross_w_r1 or cross_w_r2),
+        "has_retest_bounce": bool(retest_levels),
+        "crossover_signal": " + ".join(triggered_levels) if triggered_levels else ("Retest: " + " + ".join(retest_levels) if retest_levels else "None"),
+        "setup_stage": setup_stage,
+        "entry_suggestion": entry_suggestion,
+        "ret_1m_pct": round(ret_1m_pct, 2),
+    }
+
+
 class UpstoxClient:
     """Lightweight, rate-limit-aware Upstox v3 REST client."""
 
@@ -118,10 +255,6 @@ class UpstoxClient:
 
     @staticmethod
     def fetch_nse_equity_master() -> pd.DataFrame:
-        """
-        Download and parse Upstox's NSE BOD instrument master JSON.gz.
-        Strictly filters for pure NSE_EQ corporate equities (no ETFs, bonds, MFs, SGBs, REITs).
-        """
         resp = requests.get(NSE_INSTRUMENTS_URL, timeout=30)
         resp.raise_for_status()
         raw_bytes = gzip.decompress(resp.content)
@@ -150,16 +283,11 @@ class UpstoxClient:
         return df
 
     def validate_token(self) -> Tuple[bool, str]:
-        """Quick token check using a single LTP V3 call on RELIANCE."""
         if not self.access_token:
             return False, "Access token is empty."
         url = f"{UPSTOX_V3_BASE}/market-quote/ltp"
         try:
-            r = self.session.get(
-                url,
-                params={"instrument_key": "NSE_EQ|INE002A01018"},
-                timeout=self.timeout,
-            )
+            r = self.session.get(url, params={"instrument_key": "NSE_EQ|INE002A01018"}, timeout=self.timeout)
             if r.status_code == 200:
                 return True, "Token verified."
             if r.status_code == 401:
@@ -168,20 +296,15 @@ class UpstoxClient:
         except requests.RequestException:
             return False, "Unable to reach Upstox API. Check network connectivity."
 
-    def get_ltp_quotes(
-        self, instrument_keys: List[str], batch_size: int = 200
-    ) -> Dict[str, Dict]:
-        """Fetch LTP, volume, and previous close via Upstox V3 LTP Quotes endpoint."""
+    def get_ltp_quotes(self, instrument_keys: List[str], batch_size: int = 200) -> Dict[str, Dict]:
         results: Dict[str, Dict] = {}
         url = f"{UPSTOX_V3_BASE}/market-quote/ltp"
-
         for i in range(0, len(instrument_keys), batch_size):
             batch = instrument_keys[i : i + batch_size]
-            params = {"instrument_key": ",".join(batch)}
-            resp = self.session.get(url, params=params, timeout=self.timeout)
+            resp = self.session.get(url, params={"instrument_key": ",".join(batch)}, timeout=self.timeout)
             if resp.status_code == 429:
                 time.sleep(1.0)
-                resp = self.session.get(url, params=params, timeout=self.timeout)
+                resp = self.session.get(url, params={"instrument_key": ",".join(batch)}, timeout=self.timeout)
             resp.raise_for_status()
             payload = resp.json().get("data", {})
             for _, quote_obj in payload.items():
@@ -196,61 +319,35 @@ class UpstoxClient:
         return results
 
     def get_historical_candles(
-        self,
-        instrument_key: str,
-        unit: str,
-        interval: int,
-        from_date: str,
-        to_date: str,
+        self, instrument_key: str, unit: str, interval: int, from_date: str, to_date: str
     ) -> pd.DataFrame:
-        """Fetch historical candles from Upstox V3."""
         encoded_key = quote(instrument_key, safe="")
-        url = (
-            f"{UPSTOX_V3_BASE}/historical-candle/"
-            f"{encoded_key}/{unit}/{interval}/{to_date}/{from_date}"
-        )
+        url = f"{UPSTOX_V3_BASE}/historical-candle/{encoded_key}/{unit}/{interval}/{to_date}/{from_date}"
         resp = self.session.get(url, timeout=self.timeout)
         if resp.status_code == 429:
             time.sleep(1.2)
             resp = self.session.get(url, timeout=self.timeout)
         if resp.status_code != 200:
             return pd.DataFrame()
-
         candles = resp.json().get("data", {}).get("candles", [])
         if not candles:
             return pd.DataFrame()
-
-        df = pd.DataFrame(
-            candles,
-            columns=["timestamp", "open", "high", "low", "close", "volume", "oi"],
-        )
+        df = pd.DataFrame(candles, columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
         df["timestamp"] = pd.to_datetime(df["timestamp"])
         for col in ["open", "high", "low", "close", "volume"]:
             df[col] = pd.to_numeric(df[col], errors="coerce")
-        df = df.sort_values("timestamp").reset_index(drop=True)
-        return df
+        return df.sort_values("timestamp").reset_index(drop=True)
 
     # ---------- SCANNER 1: MOMENTUM SCAN ----------
-    def get_stock_technicals(
-        self,
-        instrument_key: str,
-        sma_period: int = 50,
-        live_ltp: Optional[float] = None,
-    ) -> Optional[Dict]:
-        """Compute technicals for Momentum Scan (Daily SMA + Monthly ATH & PV 1M)."""
+    def get_stock_technicals(self, instrument_key: str, sma_period: int = 50, live_ltp: Optional[float] = None) -> Optional[Dict]:
         today = date.today()
         to_str = today.isoformat()
         daily_from = (today - timedelta(days=max(140, sma_period * 3))).isoformat()
 
-        daily_df = self.get_historical_candles(
-            instrument_key, unit="days", interval=1, from_date=daily_from, to_date=to_str
-        )
+        daily_df = self.get_historical_candles(instrument_key, "days", 1, daily_from, to_str)
         if daily_df.empty or len(daily_df) < sma_period:
             return None
-
-        monthly_df = self.get_historical_candles(
-            instrument_key, unit="months", interval=1, from_date="2000-01-01", to_date=to_str
-        )
+        monthly_df = self.get_historical_candles(instrument_key, "months", 1, "2000-01-01", to_str)
         if monthly_df.empty:
             return None
 
@@ -260,21 +357,21 @@ class UpstoxClient:
         ath = float(max(monthly_df["high"].max(), daily_df["high"].max(), price))
 
         if len(monthly_df) >= 2:
-            curr_m_pv = float(monthly_df.iloc[-1]["close"] * monthly_df.iloc[-1]["volume"])
-            prev_m_pv = float(monthly_df.iloc[-2]["close"] * monthly_df.iloc[-2]["volume"])
-            price_vol_1m = max(curr_m_pv, prev_m_pv)
+            price_vol_1m = max(
+                float(monthly_df.iloc[-1]["close"] * monthly_df.iloc[-1]["volume"]),
+                float(monthly_df.iloc[-2]["close"] * monthly_df.iloc[-2]["volume"]),
+            )
         else:
             price_vol_1m = float(monthly_df.iloc[-1]["close"] * monthly_df.iloc[-1]["volume"])
 
         ath_above_price_pct = ((ath - price) / price) * 100.0 if price > 0 else 999.0
         pct_below_ath = ((ath - price) / ath) * 100.0 if ath > 0 else 999.0
         pct_above_sma = ((price - sma_val) / sma_val) * 100.0 if sma_val > 0 else 0.0
-
-        if len(daily_df) >= 22:
-            p_1m_ago = float(daily_df.iloc[-22]["close"])
-            ret_1m_pct = ((price - p_1m_ago) / p_1m_ago) * 100.0 if p_1m_ago > 0 else 0.0
-        else:
-            ret_1m_pct = 0.0
+        ret_1m_pct = (
+            ((price - float(daily_df.iloc[-22]["close"])) / float(daily_df.iloc[-22]["close"])) * 100.0
+            if len(daily_df) >= 22 and float(daily_df.iloc[-22]["close"]) > 0
+            else 0.0
+        )
 
         return {
             "price": round(price, 2),
@@ -290,71 +387,56 @@ class UpstoxClient:
 
     # ---------- SCANNER 2: RSI MOMENTUM SCANNER ----------
     def get_rsi_momentum_technicals(
-        self,
-        instrument_key: str,
-        rsi_period: int = 14,
-        live_ltp: Optional[float] = None,
-        live_volume: Optional[float] = None,
+        self, instrument_key: str, rsi_period: int = 14, live_ltp: Optional[float] = None, live_volume: Optional[float] = None
     ) -> Optional[Dict]:
-        """Compute multi-timeframe Wilder's RSI(14) + Daily Turnover (Volume * Price)."""
         today = date.today()
         to_str = today.isoformat()
-        daily_from = (today - timedelta(days=180)).isoformat()
-        weekly_from = (today - timedelta(days=365 * 3)).isoformat()
-        monthly_from = (today - timedelta(days=365 * 10)).isoformat()
-
-        daily_df = self.get_historical_candles(
-            instrument_key, unit="days", interval=1, from_date=daily_from, to_date=to_str
-        )
+        daily_df = self.get_historical_candles(instrument_key, "days", 1, (today - timedelta(days=180)).isoformat(), to_str)
         if daily_df.empty or len(daily_df) < rsi_period + 5:
             return None
-
-        daily_rsi_series = compute_wilder_rsi(daily_df["close"], period=rsi_period)
-        if len(daily_rsi_series) < 2:
+        d_rsi = compute_wilder_rsi(daily_df["close"], period=rsi_period)
+        if len(d_rsi) < 2:
             return None
 
-        daily_rsi = float(daily_rsi_series.iloc[-1])
-        prev_day_rsi = float(daily_rsi_series.iloc[-2])
-
-        weekly_df = self.get_historical_candles(
-            instrument_key, unit="weeks", interval=1, from_date=weekly_from, to_date=to_str
-        )
+        weekly_df = self.get_historical_candles(instrument_key, "weeks", 1, (today - timedelta(days=365 * 3)).isoformat(), to_str)
         if weekly_df.empty or len(weekly_df) < rsi_period + 2:
             return None
-        weekly_rsi_series = compute_wilder_rsi(weekly_df["close"], period=rsi_period)
-        if weekly_rsi_series.empty:
-            return None
-        weekly_rsi = float(weekly_rsi_series.iloc[-1])
+        w_rsi = compute_wilder_rsi(weekly_df["close"], period=rsi_period)
 
-        monthly_df = self.get_historical_candles(
-            instrument_key, unit="months", interval=1, from_date=monthly_from, to_date=to_str
-        )
+        monthly_df = self.get_historical_candles(instrument_key, "months", 1, (today - timedelta(days=365 * 10)).isoformat(), to_str)
         if monthly_df.empty or len(monthly_df) < rsi_period + 2:
             return None
-        monthly_rsi_series = compute_wilder_rsi(monthly_df["close"], period=rsi_period)
-        if monthly_rsi_series.empty:
+        m_rsi = compute_wilder_rsi(monthly_df["close"], period=rsi_period)
+        if w_rsi.empty or m_rsi.empty:
             return None
-        monthly_rsi = float(monthly_rsi_series.iloc[-1])
 
         last_daily = daily_df.iloc[-1]
         price = live_ltp if (live_ltp and live_ltp > 0) else float(last_daily["close"])
         vol = live_volume if (live_volume and live_volume > 0) else float(last_daily["volume"])
         vol_price_inr = price * vol
-
-        if len(daily_df) >= 22:
-            p_1m_ago = float(daily_df.iloc[-22]["close"])
-            ret_1m_pct = ((price - p_1m_ago) / p_1m_ago) * 100.0 if p_1m_ago > 0 else 0.0
-        else:
-            ret_1m_pct = 0.0
+        ret_1m_pct = (
+            ((price - float(daily_df.iloc[-22]["close"])) / float(daily_df.iloc[-22]["close"])) * 100.0
+            if len(daily_df) >= 22 and float(daily_df.iloc[-22]["close"]) > 0
+            else 0.0
+        )
 
         return {
             "price": round(price, 2),
             "volume": int(vol),
             "vol_price_inr": round(vol_price_inr, 2),
             "vol_price_m": round(vol_price_inr / 1e6, 2),
-            "monthly_rsi": round(monthly_rsi, 2),
-            "weekly_rsi": round(weekly_rsi, 2),
-            "daily_rsi": round(daily_rsi, 2),
-            "prev_day_rsi": round(prev_day_rsi, 2),
+            "monthly_rsi": round(float(m_rsi.iloc[-1]), 2),
+            "weekly_rsi": round(float(w_rsi.iloc[-1]), 2),
+            "daily_rsi": round(float(d_rsi.iloc[-1]), 2),
+            "prev_day_rsi": round(float(d_rsi.iloc[-2]), 2),
             "ret_1m_pct": round(ret_1m_pct, 2),
         }
+
+    # ---------- SCANNER 3: BULLISH MOMENTUM PIVOT SCANNER ----------
+    def get_pivot_technicals(self, instrument_key: str, live_ltp: Optional[float] = None) -> Optional[Dict]:
+        today = date.today()
+        to_str = today.isoformat()
+        daily_df = self.get_historical_candles(instrument_key, "days", 1, (today - timedelta(days=45)).isoformat(), to_str)
+        weekly_df = self.get_historical_candles(instrument_key, "weeks", 1, (today - timedelta(days=60)).isoformat(), to_str)
+        monthly_df = self.get_historical_candles(instrument_key, "months", 1, (today - timedelta(days=150)).isoformat(), to_str)
+        return analyze_pivot_signals(daily_df, weekly_df, monthly_df, live_ltp=live_ltp)

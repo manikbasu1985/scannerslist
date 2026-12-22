@@ -42,8 +42,8 @@ MIDCAP_MOMENTUM_WATCHLIST = [
 ]
 
 UNIVERSES = {
-    "Midcap Momentum Watchlist (50 Stocks — Ideal for RSI Scanner)": MIDCAP_MOMENTUM_WATCHLIST,
     "NIFTY 50 (Fast ~15s)": NIFTY_50,
+    "Midcap Momentum Watchlist (50 Stocks)": MIDCAP_MOMENTUM_WATCHLIST,
     "NIFTY 100 (NIFTY 50 + Next 50 ~30s)": sorted(list(set(NIFTY_50 + NIFTY_NEXT_50))),
     "NIFTY 100 + High-Momentum Midcaps (150 Stocks ~45s)": sorted(
         list(set(NIFTY_50 + NIFTY_NEXT_50 + MIDCAP_MOMENTUM_WATCHLIST))
